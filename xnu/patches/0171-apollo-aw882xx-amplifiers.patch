@@ -175,7 +175,7 @@
 +}
 --- /dev/null
 +++ b/bsd/dev/sweet_aw882xx.c
-@@ -0,0 +1,1287 @@
+@@ -0,0 +1,1286 @@
 +/* apollo (xnu 0171): the four Awinic AW882xx speaker amplifiers of the Xiaomi Pad 6 (pipa).
 + *
 + * Android's device tree (/root/pipa.dts) has four aw882xx_smartpa at I2C 0x34..0x37: 0x34 and 0x35 on the
@@ -203,7 +203,6 @@
 +#include <mach/mach_types.h>
 +#include <pexpert/pexpert.h>
 +#include <sys/systm.h>
-+#include <sys/stdarg.h>
 +
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 +extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
