@@ -175,7 +175,7 @@
 +}
 --- /dev/null
 +++ b/bsd/dev/sweet_aw882xx.c
-@@ -0,0 +1,1290 @@
+@@ -0,0 +1,1288 @@
 +/* apollo (xnu 0171): the four Awinic AW882xx speaker amplifiers of the Xiaomi Pad 6 (pipa).
 + *
 + * Android's device tree (/root/pipa.dts) has four aw882xx_smartpa at I2C 0x34..0x37: 0x34 and 0x35 on the
@@ -1443,26 +1443,24 @@
 +static uint8_t acf_bytes[sizeof(acf_hex) / 2];
 +
 +/* The file's bytes, decoded once; the kernel has no file system to read it from at this point. */
++static unsigned
++nibble(char c)
++{
++	return c <= '9' ? (unsigned)(c - '0') : (unsigned)((c | 32) - 'a' + 10);
++}
++
 +static const uint8_t *
 +embedded_acf(uint64_t *size)
 +{
 +	static bool decoded;
-+	unsigned high = 0;
-+	size_t nibbles = sizeof(acf_hex) / 2 - 1;
++	size_t chars = sizeof(acf_hex) - 1;     /* without the string's own terminator */
 +
 +	if (!decoded) {
-+		for (size_t i = 0; i + 1 < nibbles; i++) {
-+			unsigned v = (unsigned)acf_hex[i];
-+
-+			if (i % 2 == 1) {
-+				acf_bytes[i / 2] = (uint8_t)(high << 4 | (v <= '9' ? v - '0' : (v | 32) - 'a' + 10));
-+			} else {
-+				high = v <= '9' ? v - '0' : (v | 32) - 'a' + 10;
-+			}
++		for (size_t i = 0; i + 1 < chars; i += 2) {
++			acf_bytes[i / 2] = (uint8_t)(nibble(acf_hex[i]) << 4 | nibble(acf_hex[i + 1]));
 +		}
 +		decoded = true;
 +	}
-+	*size = nibbles / 2;
++	*size = chars / 2;
 +	return acf_bytes;
 +}
-+
