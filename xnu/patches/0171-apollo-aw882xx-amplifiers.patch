@@ -175,7 +175,7 @@
 +}
 --- /dev/null
 +++ b/bsd/dev/sweet_aw882xx.c
-@@ -0,0 +1,1288 @@
+@@ -0,0 +1,1394 @@
 +/* apollo (xnu 0171): the four Awinic AW882xx speaker amplifiers of the Xiaomi Pad 6 (pipa).
 + *
 + * Android's device tree (/root/pipa.dts) has four aw882xx_smartpa at I2C 0x34..0x37: 0x34 and 0x35 on the
@@ -209,7 +209,7 @@
 +extern kern_return_t thread_terminate(thread_t thread);
 +extern void loader_log_putc(char c);
 +
-+static vm_offset_t tlmm;
++static vm_offset_t tile_va[3];   /* the pin controller's west, south and north windows, mapped once */
 +static bool leaving;                    /* on a panic's way out: nothing sleeps, nothing is said but to the loader */
 +
 +/* Every line to the loader's log as well: what is written to the amplifiers should be known even if the kernel dies. */
@@ -270,12 +270,84 @@
 +
 +/* ---- pins ------------------------------------------------------------------------------------------ */
 +
-+#define TLMM_PHYS               0x0f900000UL
++/*
++ * The pin controller's windows are a megabyte each, and a pin lives in exactly one of them (west, south
++ * or north); the offset inside a window is 0x1000 * the pin number. Only the first half of the north
++ * window is known to be there (the wifi driver maps 0x80000 of it for gpio 20, 79-81 and 124), so a pin
++ * above 127 is not probed and is taken to be in the north window. The window a pin is in is worked out
++ * once, from which window shows it configured.
++ */
 +#define TLMM_SIZE               0x100000UL
-+#define GPIO_CFG(n)             (tlmm + 0x1000UL * (n))         /* [1:0] pull, [5:2] function, [8:6] drive, [9] output */
-+#define GPIO_IO(n)              (tlmm + 0x1000UL * (n) + 4)     /* bit 0 in, bit 1 out */
 +#define CFG_PULL_UP             3
 +#define CFG_OUTPUT              (1u << 9)
++
++static const uint32_t tile_pa[3] = { 0x0f100000u, 0x0f500000u, 0x0f900000u };   /* west, south, north */
++static const char *const tile_name[3] = { "west", "south", "north" };
++static uint8_t pin_tile[256];           /* 0 = not looked at yet, else the window it was found in, plus one */
++
++static bool
++tiles_mapped(void)
++{
++	return tile_va[0] != 0 || tile_va[1] != 0 || tile_va[2] != 0;
++}
++
++static bool
++tiles_map(void)
++{
++	if (tiles_mapped()) {
++		return true;
++	}
++	for (int t = 0; t < 3; t++) {
++		tile_va[t] = ml_io_map(tile_pa[t], TLMM_SIZE);
++	}
++	return tiles_mapped();
++}
++
++/* The register block of one pin, in the window it lives in (0 if the controller is not mapped). */
++static vm_offset_t
++pin_block(unsigned pin)
++{
++	int t;
++
++	if (pin > 255 || !tiles_mapped()) {
++		return 0;
++	}
++	if (pin_tile[pin] != 0) {
++		t = pin_tile[pin] - 1;
++	} else {
++		t = 2;                          /* (north, until another window shows the pin configured) */
++		if (pin < 128) {
++			for (int k = 0; k < 3; k++) {
++				uint32_t cfg;
++
++				if (tile_va[k] == 0) {
++					continue;
++				}
++				cfg = rd(tile_va[k] + 0x1000UL * pin);
++				if (cfg != 0 && cfg != 0xffffffffu) {
++					t = k;
++					break;
++				}
++			}
++		}
++		if (tile_va[t] == 0) {
++			for (t = 0; t < 3; t++) {
++				if (tile_va[t] != 0) {
++					break;
++				}
++			}
++		}
++		if (t > 2 || tile_va[t] == 0) {
++			return 0;
++		}
++		pin_tile[pin] = (uint8_t)(t + 1);
++		say("apollo aw882xx: gpio%u is in the %s window\n", pin, tile_name[t]);
++	}
++	return tile_va[t] ? tile_va[t] + 0x1000UL * pin : 0;
++}
++
++#define GPIO_CFG(n)             pin_block(n)                    /* [1:0] pull, [5:2] function, [8:6] drive, [9] output */
++#define GPIO_IO(n)              (pin_block(n) + 4)              /* bit 0 in, bit 1 out */
 +
 +static unsigned bus_sda = 119, bus_scl = 120;  /* the pins of the bus being talked to */
 +#define PIN_SDA                 bus_sda
@@ -295,7 +367,19 @@
 +show_pins(void)
 +{
 +	for (unsigned i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
-+		uint32_t cfg = rd(GPIO_CFG(pins[i].pin)), io = rd(GPIO_IO(pins[i].pin));
++		uint32_t cfg, io;
++
++		/*
++		 * The pin controller's windows are a megabyte each; only the first half of the north one is
++		 * known to be there (the wifi driver maps 0x80000 of it for gpio20/79-81/124). A read past
++		 * that is a data abort on this kernel, so a pin above 127 is not read.
++		 */
++		if (pins[i].pin >= 128) {
++			say("apollo aw882xx: gpio%u (%s): above 127, not read here\n", pins[i].pin, pins[i].what);
++			continue;
++		}
++		cfg = rd(GPIO_CFG(pins[i].pin));
++		io = rd(GPIO_IO(pins[i].pin));
 +
 +		say("apollo aw882xx: gpio%u (%s): function %u, pull %u, %u mA, %s, reads %u\n", pins[i].pin, pins[i].what,
 +		    (cfg >> 2) & 15, cfg & 3, (((cfg >> 6) & 7) + 1) * 2, (cfg & CFG_OUTPUT) ? (io & 2 ? "drives high" : "drives low") :
@@ -608,9 +692,17 @@
 +bool apollo_aw882xx_healthy(void);          /* defined below; the header declares it too */
 +
 +/* The amplifier's reset held low for 1 ms and let go for 2, as Linux's aw882xx driver does. */
++static bool reset_pins;                /* apollo_aw_reset=1: pulse the amplifiers' reset pins */
++static bool dry;                       /* apollo_aw_dry=1: only look at the pins, write nothing */
++
 +static void
 +reset_pulse(const struct amplifier *a)
 +{
++	if (!reset_pins || a->reset >= 128) {
++		say("apollo aw882xx: the amplifier %s: gpio%u left as the bootloader left it (apollo_aw_reset=%d)\n", a->where,
++		    a->reset, reset_pins ? 1 : 0);
++		return;
++	}
 +	wr(GPIO_IO(a->reset), 0);
 +	wr(GPIO_CFG(a->reset), CFG_PULL_UP | CFG_OUTPUT);       /* driving low */
 +	wait_ms(1);
@@ -935,10 +1027,20 @@
 +{
 +	uint32_t wanted_slots = 0;
 +
-+	if (tlmm == 0) {
-+		tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
++	if (!tiles_map()) {
++		say("apollo aw882xx: the pin controller cannot be mapped; the amplifiers are left alone\n");
++		return false;
 +	}
 +	broken = false;
++	uint32_t reset_it = 0;
++
++	if (PE_parse_boot_argn("apollo_aw_reset", &reset_it, sizeof(reset_it))) {
++		reset_pins = reset_it != 0;
++	}
++	reset_it = 0;
++	if (PE_parse_boot_argn("apollo_aw_dry", &reset_it, sizeof(reset_it))) {
++		dry = reset_it != 0;
++	}
 +	if (PE_parse_boot_argn("apollo_aw_slots", &wanted_slots, sizeof(wanted_slots))) {
 +		per_device_profiles = wanted_slots != 0;
 +	}
@@ -949,6 +1051,10 @@
 +	}
 +	say("apollo aw882xx: the amplifiers are prepared as Android's driver prepares them; the I2C pins as found:\n");
 +	show_pins();
++	if (dry) {
++		say("apollo aw882xx: apollo_aw_dry=1: the amplifiers are left as the bootloader left them\n");
++		return false;
++	}
 +	if (acf == NULL || size == 0) {
 +		acf = embedded_acf(&size);
 +		say("apollo aw882xx: the configuration from the phone's own firmware/aw882xx_acf.bin, %llu bytes\n",
@@ -1320,7 +1426,7 @@
 +	for (unsigned i = 0; i < AMPS; i++) {
 +		any |= amplifiers[i].started;
 +	}
-+	if (!any || tlmm == 0) {
++	if (!any || !tiles_mapped()) {
 +		return;
 +	}
 +	leaving = true;
