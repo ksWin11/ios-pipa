@@ -175,7 +175,7 @@
 +}
 --- /dev/null
 +++ b/bsd/dev/sweet_aw882xx.c
-@@ -0,0 +1,1286 @@
+@@ -0,0 +1,1290 @@
 +/* apollo (xnu 0171): the four Awinic AW882xx speaker amplifiers of the Xiaomi Pad 6 (pipa).
 + *
 + * Android's device tree (/root/pipa.dts) has four aw882xx_smartpa at I2C 0x34..0x37: 0x34 and 0x35 on the
@@ -325,18 +325,6 @@
 +	return rd(GPIO_IO(pin)) & 1;
 +}
 +
-+/* The amplifier's reset held low for 1 ms and let go for 2, as Linux's aw882xx driver does. */
-+static void
-+reset_pulse(const struct amplifier *a)
-+{
-+	wr(GPIO_IO(a->reset), 0);
-+	wr(GPIO_CFG(a->reset), CFG_PULL_UP | CFG_OUTPUT);       /* driving low */
-+	wait_ms(1);
-+	wr(GPIO_IO(a->reset), 2);
-+	wr(GPIO_CFG(a->reset), CFG_PULL_UP | CFG_OUTPUT);       /* driving high */
-+	wait_ms(2);
-+	say("apollo aw882xx: the amplifier %s: reset gpio%u low 1 ms, then high\n", a->where, a->reset);
-+}
 +
 +static void
 +i2c_start(void)
@@ -502,7 +490,7 @@
 +static bool
 +known_id(uint16_t id)
 +{
-+	static const uint16_t ids[] = { 0x1852, 0x2013, 0x2032, 0x2055, 0x2055a, 0x2071, 0x2113, 0x2116, 0x2308 };
++	static const uint16_t ids[] = { 0x1852, 0x2013, 0x2032, 0x2055, 0x2071, 0x2113, 0x2116, 0x2308 };
 +
 +	for (unsigned i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
 +		if (ids[i] == id) {
@@ -615,6 +603,22 @@
 +};
 +
 +#define AMPS                    (sizeof(amplifiers) / sizeof(amplifiers[0]))
++
++static const uint8_t *embedded_acf(uint64_t *size);
++bool apollo_aw882xx_healthy(void);          /* defined below; the header declares it too */
++
++/* The amplifier's reset held low for 1 ms and let go for 2, as Linux's aw882xx driver does. */
++static void
++reset_pulse(const struct amplifier *a)
++{
++	wr(GPIO_IO(a->reset), 0);
++	wr(GPIO_CFG(a->reset), CFG_PULL_UP | CFG_OUTPUT);       /* driving low */
++	wait_ms(1);
++	wr(GPIO_IO(a->reset), 2);
++	wr(GPIO_CFG(a->reset), CFG_PULL_UP | CFG_OUTPUT);       /* driving high */
++	wait_ms(2);
++	say("apollo aw882xx: the amplifier %s: reset gpio%u low 1 ms, then high\n", a->where, a->reset);
++}
 +static bool broken;                     /* something went wrong: both have been powered down, nothing more is done */
 +
 +static uint32_t
