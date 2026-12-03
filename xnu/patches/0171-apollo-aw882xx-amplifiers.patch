@@ -175,7 +175,7 @@
 +}
 --- /dev/null
 +++ b/bsd/dev/sweet_aw882xx.c
-@@ -0,0 +1,1419 @@
+@@ -0,0 +1,1442 @@
 +/* apollo (xnu 0171): the four Awinic AW882xx speaker amplifiers of the Xiaomi Pad 6 (pipa).
 + *
 + * Android's device tree (/root/pipa.dts) has four aw882xx_smartpa at I2C 0x34..0x37: 0x34 and 0x35 on the
@@ -240,7 +240,7 @@
 + */
 +#include <sys/sysctl.h>
 +
-+static char aw_log[8192];
++static char aw_log[16384];
 +static size_t aw_log_used;
 +
 +static void
@@ -706,9 +706,9 @@
 +
 +static struct amplifier amplifiers[] = {
 +	{ .address = 0x34, .device = 0, .bus = &buses[0], .reset = 6, .where = "0x34 (reset gpio6)", .temp_row = -1, .vbat_row = -1 },
-+	{ .address = 0x35, .device = 0, .bus = &buses[0], .reset = 78, .where = "0x35 (reset gpio78)", .temp_row = -1, .vbat_row = -1 },
-+	{ .address = 0x36, .device = 0, .bus = &buses[1], .reset = 144, .where = "0x36 (reset gpio144)", .temp_row = -1, .vbat_row = -1 },
-+	{ .address = 0x37, .device = 0, .bus = &buses[1], .reset = 62, .where = "0x37 (reset gpio62)", .temp_row = -1, .vbat_row = -1 },
++	{ .address = 0x35, .device = 3, .bus = &buses[0], .reset = 78, .where = "0x35 (reset gpio78)", .temp_row = -1, .vbat_row = -1 },
++	{ .address = 0x36, .device = 1, .bus = &buses[1], .reset = 144, .where = "0x36 (reset gpio144)", .temp_row = -1, .vbat_row = -1 },
++	{ .address = 0x37, .device = 2, .bus = &buses[1], .reset = 62, .where = "0x37 (reset gpio62)", .temp_row = -1, .vbat_row = -1 },
 +};
 +
 +#define AMPS                    (sizeof(amplifiers) / sizeof(amplifiers[0]))
@@ -871,7 +871,10 @@
 +		if (a != NULL && a->count != 0) {
 +			continue;               /* (the first Music block of a device is the one Android runs) */
 +		}
-+		if (a == NULL || (uint64_t)offset + length > size || length < ACF_BLOCK_HEADER + 4) {
++		if (a == NULL) {
++			continue;               /* (no amplifier of ours is that sound-channel) */
++		}
++		if ((uint64_t)offset + length > size || length < ACF_BLOCK_HEADER + 4) {
 +			aw_say("apollo aw882xx: the configuration file's entry %u (device %u) does not fit\n", e, device);
 +			return false;
 +		}
@@ -930,6 +933,26 @@
 +		}
 +		aw_say("apollo aw882xx: the amplifier %s: Music profile of %u registers; Android's volume there is -%u.%03u dB (%#x)\n", a->where,
 +		    a->count, a->volume_at / 8, a->volume_at % 8 * 125, a->volume_at);
++	}
++	if (!per_device_profiles) {
++		/* the port carries two slots, not eight: all four play the first amplifier's block (mono, both slots) */
++		struct amplifier *first = &amplifiers[0];
++
++		for (unsigned i = 1; i < AMPS; i++) {
++			struct amplifier *a = &amplifiers[i];
++
++			a->count = first->count;
++			for (unsigned r = 0; r < first->count; r++) {
++				a->profile[r][0] = first->profile[r][0];
++				a->profile[r][1] = first->profile[r][1];
++			}
++			a->sysctrl = first->sysctrl;
++			a->i2sctrl3 = first->i2sctrl3;
++			a->volume_at = first->volume_at;
++			a->volume_high = first->volume_high;
++			aw_say("apollo aw882xx: the amplifier %s: the same Music profile as 0x34 (the port has two slots)\n",
++			    a->where);
++		}
 +	}
 +	return true;
 +}
