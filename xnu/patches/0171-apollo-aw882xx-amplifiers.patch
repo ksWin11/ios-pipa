@@ -175,7 +175,7 @@
 +}
 --- /dev/null
 +++ b/bsd/dev/sweet_aw882xx.c
-@@ -0,0 +1,1388 @@
+@@ -0,0 +1,1425 @@
 +/* apollo (xnu 0171): the four Awinic AW882xx speaker amplifiers of the Xiaomi Pad 6 (pipa).
 + *
 + * Android's device tree (/root/pipa.dts) has four aw882xx_smartpa at I2C 0x34..0x37: 0x34 and 0x35 on the
@@ -210,6 +210,43 @@
 +extern void loader_log_putc(char c);
 +
 +static vm_offset_t pin_page[256];   /* the controller's page for each pin, mapped when it is first touched */
++/*
++ * The console is the only place say() goes, and it is gone by the time iOS has the screen. So the same
++ * lines are kept in a buffer that userland can read: sysctl kern.awlog (our klog tool reports it).
++ */
++#include <sys/sysctl.h>
++
++static char aw_log[8192];
++static size_t aw_log_used;
++static bool aw_log_wrapped;
++
++static void
++aw_say(const char *format, ...)
++{
++	va_list list;
++	int n;
++	size_t room;
++
++	va_start(list, format);
++	n = vsnprintf(aw_log + aw_log_used, sizeof(aw_log) - aw_log_used, format, list);
++	va_end(list);
++	if (n > 0) {
++		if ((size_t)n >= sizeof(aw_log) - aw_log_used) {
++			aw_log_wrapped = true;
++			aw_log_used = sizeof(aw_log) - 1;
++			aw_log[aw_log_used] = '\0';
++		} else {
++			aw_log_used += (size_t)n;
++		}
++	}
++	va_start(list, format);
++	say(format, list);
++	va_end(list);
++}
++
++SYSCTL_STRING(_kern, OID_AUTO, awlog, CTLFLAG_RD, aw_log, sizeof(aw_log),
++    "the last words of the Awinic AW882xx amplifier driver");
++
 +static bool leaving;                    /* on a panic's way out: nothing sleeps, nothing is said but to the loader */
 +
 +/* Every line to the loader's log as well: what is written to the amplifiers should be known even if the kernel dies. */
@@ -311,7 +348,7 @@
 +		 * unless apollo_aw_reset says otherwise, so their pages are not touched.
 +		 */
 +		pin_tile[pin] = 3;
-+		say("apollo aw882xx: gpio%u: above 127, its page is not touched\n", pin);
++		aw_say("apollo aw882xx: gpio%u: above 127, its page is not touched\n", pin);
 +		return 0;
 +	}
 +	for (int k = 0; k < 3; k++) {
@@ -336,7 +373,7 @@
 +	}
 +	pin_page[pin] = found;
 +	pin_tile[pin] = (uint8_t)(t + 1);
-+	say("apollo aw882xx: gpio%u is in the %s window\n", pin, tile_name[t]);
++	aw_say("apollo aw882xx: gpio%u is in the %s window\n", pin, tile_name[t]);
 +	return found;
 +}
 +
@@ -369,13 +406,13 @@
 +		 * that is a data abort on this kernel, so a pin above 127 is not read.
 +		 */
 +		if (pins[i].pin >= 128) {
-+			say("apollo aw882xx: gpio%u (%s): above 127, not read here\n", pins[i].pin, pins[i].what);
++			aw_say("apollo aw882xx: gpio%u (%s): above 127, not read here\n", pins[i].pin, pins[i].what);
 +			continue;
 +		}
 +		cfg = rd(GPIO_CFG(pins[i].pin));
 +		io = rd(GPIO_IO(pins[i].pin));
 +
-+		say("apollo aw882xx: gpio%u (%s): function %u, pull %u, %u mA, %s, reads %u\n", pins[i].pin, pins[i].what,
++		aw_say("apollo aw882xx: gpio%u (%s): function %u, pull %u, %u mA, %s, reads %u\n", pins[i].pin, pins[i].what,
 +		    (cfg >> 2) & 15, cfg & 3, (((cfg >> 6) & 7) + 1) * 2, (cfg & CFG_OUTPUT) ? (io & 2 ? "drives high" : "drives low") :
 +		    "input", io & 1);
 +	}
@@ -509,7 +546,7 @@
 +	bool answered;
 +
 +	if (!bus_take()) {
-+		say("apollo aw882xx: the I2C bus is not at rest (gpio%u reads %u, gpio%u reads %u): not touched\n", PIN_SDA,
++		aw_say("apollo aw882xx: the I2C bus is not at rest (gpio%u reads %u, gpio%u reads %u): not touched\n", PIN_SDA,
 +		    level(PIN_SDA), PIN_SCL, level(PIN_SCL));
 +		return false;
 +	}
@@ -534,7 +571,7 @@
 +	bool answered;
 +
 +	if (!bus_take()) {
-+		say("apollo aw882xx: the I2C bus is not at rest (gpio%u reads %u, gpio%u reads %u): not touched\n", PIN_SDA,
++		aw_say("apollo aw882xx: the I2C bus is not at rest (gpio%u reads %u, gpio%u reads %u): not touched\n", PIN_SDA,
 +		    level(PIN_SDA), PIN_SCL, level(PIN_SCL));
 +		return false;
 +	}
@@ -693,7 +730,7 @@
 +reset_pulse(const struct amplifier *a)
 +{
 +	if (!reset_pins || a->reset >= 128) {
-+		say("apollo aw882xx: the amplifier %s: gpio%u left as the bootloader left it (apollo_aw_reset=%d)\n", a->where,
++		aw_say("apollo aw882xx: the amplifier %s: gpio%u left as the bootloader left it (apollo_aw_reset=%d)\n", a->where,
 +		    a->reset, reset_pins ? 1 : 0);
 +		return;
 +	}
@@ -703,7 +740,7 @@
 +	wr(GPIO_IO(a->reset), 2);
 +	wr(GPIO_CFG(a->reset), CFG_PULL_UP | CFG_OUTPUT);       /* driving high */
 +	wait_ms(2);
-+	say("apollo aw882xx: the amplifier %s: reset gpio%u low 1 ms, then high\n", a->where, a->reset);
++	aw_say("apollo aw882xx: the amplifier %s: reset gpio%u low 1 ms, then high\n", a->where, a->reset);
 +}
 +static bool broken;                     /* something went wrong: both have been powered down, nothing more is done */
 +
@@ -755,7 +792,7 @@
 +	if (sum != le32(block) || temp_size < 12 || vbat_size < 12 || temp_count > MONITOR_ROWS || vbat_count > MONITOR_ROWS ||
 +	    (uint64_t)temp_at + (uint64_t)temp_count * temp_size > length ||
 +	    (uint64_t)vbat_at + (uint64_t)vbat_count * vbat_size > length) {
-+		say("apollo aw882xx: device %u's monitor table is not of the shape known: not used\n", device);
++		aw_say("apollo aw882xx: device %u's monitor table is not of the shape known: not used\n", device);
 +		return;
 +	}
 +	for (uint32_t i = 0; i < temp_count; i++) {
@@ -786,11 +823,11 @@
 +	a->temp_count = temp_count;
 +	a->vbat_count = vbat_count;
 +	for (uint32_t i = 0; i < temp_count; i++) {
-+		say("apollo aw882xx: the amplifier %s's monitor: at %d to %d degrees, %u.%03u dB less\n", a->where, a->temp_rows[i].min,
++		aw_say("apollo aw882xx: the amplifier %s's monitor: at %d to %d degrees, %u.%03u dB less\n", a->where, a->temp_rows[i].min,
 +		    a->temp_rows[i].max, a->temp_rows[i].less / 8, a->temp_rows[i].less % 8 * 125);
 +	}
 +	for (uint32_t i = 0; i < vbat_count; i++) {
-+		say("apollo aw882xx: the amplifier %s's monitor: at %d to %d mV, %u.%03u dB less\n", a->where, a->vbat_rows[i].min,
++		aw_say("apollo aw882xx: the amplifier %s's monitor: at %d to %d mV, %u.%03u dB less\n", a->where, a->vbat_rows[i].min,
 +		    a->vbat_rows[i].max, a->vbat_rows[i].less / 8, a->vbat_rows[i].less % 8 * 125);
 +	}
 +}
@@ -802,7 +839,7 @@
 +	uint32_t entry_size, entries, at;
 +
 +	if (size < 0x50 || size > 0x100000) {
-+		say("apollo aw882xx: the configuration file is %llu bytes: not one of Awinic's\n", size);
++		aw_say("apollo aw882xx: the configuration file is %llu bytes: not one of Awinic's\n", size);
 +		return false;
 +	}
 +	entry_size = le32(acf + 0x34);
@@ -810,7 +847,7 @@
 +	at = le32(acf + 0x3c);
 +	if (entries == 0 || entries > 64 || entry_size % entries != 0 || entry_size / entries < 0x30 ||
 +	    (uint64_t)at + entry_size > size) {
-+		say("apollo aw882xx: the configuration file's table (%u entries, %u bytes at %#x) is not of a shape known\n", entries,
++		aw_say("apollo aw882xx: the configuration file's table (%u entries, %u bytes at %#x) is not of a shape known\n", entries,
 +		    entry_size, at);
 +		return false;
 +	}
@@ -841,7 +878,7 @@
 +			continue;               /* (the first Music block of a device is the one Android runs) */
 +		}
 +		if (a == NULL || (uint64_t)offset + length > size || length < ACF_BLOCK_HEADER + 4) {
-+			say("apollo aw882xx: the configuration file's entry %u (device %u) does not fit\n", e, device);
++			aw_say("apollo aw882xx: the configuration file's entry %u (device %u) does not fit\n", e, device);
 +			return false;
 +		}
 +		checksum = le32(block);
@@ -849,7 +886,7 @@
 +		count = le32(block + ACF_BLOCK_HEADER);
 +		if (ACF_BLOCK_HEADER + data_length > length || data_length != 4 + 4 * count || count > 64 ||
 +		    le32(block + 0x20) != 2 || le32(block + 0x24) != 2) {
-+			say("apollo aw882xx: device %u's Music profile is not a list of 16-bit registers (%u bytes, %u registers)\n", device,
++			aw_say("apollo aw882xx: device %u's Music profile is not a list of 16-bit registers (%u bytes, %u registers)\n", device,
 +			    data_length, count);
 +			return false;
 +		}
@@ -857,7 +894,7 @@
 +			sum += block[i];
 +		}
 +		if (sum != checksum) {
-+			say("apollo aw882xx: device %u's Music profile does not add up (%#x, the file says %#x)\n", device, sum, checksum);
++			aw_say("apollo aw882xx: device %u's Music profile does not add up (%#x, the file says %#x)\n", device, sum, checksum);
 +			return false;
 +		}
 +		a->count = count;
@@ -887,17 +924,17 @@
 +				a->volume_high = value & 0xfc00;
 +				have[2] = true;
 +			} else if (reg == AW_ID || reg >= 0x70) {
-+				say("apollo aw882xx: device %u's Music profile writes register %#x, which is not one of the configuration's\n",
++				aw_say("apollo aw882xx: device %u's Music profile writes register %#x, which is not one of the configuration's\n",
 +				    a->device, reg);
 +				return false;
 +			}
 +		}
 +		if (a->count == 0 || !have[0] || !have[1] || !have[2] || a->volume_at >= VOLUME_LOWEST) {
-+			say("apollo aw882xx: no usable Music profile for device %u (the amplifier at %#x) in the configuration file\n",
++			aw_say("apollo aw882xx: no usable Music profile for device %u (the amplifier at %#x) in the configuration file\n",
 +			    a->device, a->address);
 +			return false;
 +		}
-+		say("apollo aw882xx: the amplifier %s: Music profile of %u registers; Android's volume there is -%u.%03u dB (%#x)\n", a->where,
++		aw_say("apollo aw882xx: the amplifier %s: Music profile of %u registers; Android's volume there is -%u.%03u dB (%#x)\n", a->where,
 +		    a->count, a->volume_at / 8, a->volume_at % 8 * 125, a->volume_at);
 +	}
 +	return true;
@@ -908,7 +945,7 @@
 +power_down_now(const char *why)
 +{
 +	broken = true;
-+	say("apollo aw882xx: %s: ALL FOUR AMPLIFIERS ARE POWERED DOWN AT ONCE (0x04: amplifier power-down and power-down set)\n", why);
++	aw_say("apollo aw882xx: %s: ALL FOUR AMPLIFIERS ARE POWERED DOWN AT ONCE (0x04: amplifier power-down and power-down set)\n", why);
 +	for (unsigned i = 0; i < AMPS; i++) {
 +		struct amplifier *a = &amplifiers[i];
 +		uint16_t value = 0, after = 0;
@@ -921,12 +958,12 @@
 +		}
 +		value |= SYSCTRL_PWDN | SYSCTRL_AMPPD | SYSCTRL_HMUTE;
 +		if (!register_write(a->address, AW_SYSCTRL, value) || !register_read(a->address, AW_SYSCTRL, &after)) {
-+			say("apollo aw882xx: the amplifier %s: 0x04 <- %#06x NOT ACKNOWLEDGED\n", a->where, value);
++			aw_say("apollo aw882xx: the amplifier %s: 0x04 <- %#06x NOT ACKNOWLEDGED\n", a->where, value);
 +			/* (`started' stays set: the amplifier may still be up, and apollo_aw882xx_quiesce() tries again only for an
 +			   amplifier that is not known to be off) */
 +			continue;
 +		}
-+		say("apollo aw882xx: the amplifier %s: 0x04 <- %#06x, reads %#06x\n", a->where, value, after);
++		aw_say("apollo aw882xx: the amplifier %s: 0x04 <- %#06x, reads %#06x\n", a->where, value, after);
 +		a->started = false;
 +	}
 +}
@@ -943,16 +980,16 @@
 +	bus_sda = a->bus->sda;
 +	bus_scl = a->bus->scl;
 +	if (!register_write(a->address, reg, value)) {
-+		say("apollo aw882xx: the amplifier %s: %#04x <- %#06x NOT ACKNOWLEDGED\n", a->where, reg, value);
++		aw_say("apollo aw882xx: the amplifier %s: %#04x <- %#06x NOT ACKNOWLEDGED\n", a->where, reg, value);
 +		power_down_now("a write was not acknowledged");
 +		return false;
 +	}
 +	if (!register_read(a->address, reg, &after)) {
-+		say("apollo aw882xx: the amplifier %s: %#04x <- %#06x, NOT READ BACK\n", a->where, reg, value);
++		aw_say("apollo aw882xx: the amplifier %s: %#04x <- %#06x, NOT READ BACK\n", a->where, reg, value);
 +		power_down_now("a register could not be read back");
 +		return false;
 +	}
-+	say("apollo aw882xx: the amplifier %s: %#04x <- %#06x, reads %#06x%s\n", a->where, reg, value, after, after == value ? "" :
++	aw_say("apollo aw882xx: the amplifier %s: %#04x <- %#06x, reads %#06x%s\n", a->where, reg, value, after, after == value ? "" :
 +	    ": NOT AS WRITTEN");
 +	if (after != value) {
 +		power_down_now("a register did not read back as written");
@@ -967,7 +1004,7 @@
 +	bus_sda = a->bus->sda;
 +	bus_scl = a->bus->scl;
 +	if (!register_read(a->address, reg, value)) {
-+		say("apollo aw882xx: the amplifier %s: %#04x NOT READ\n", a->where, reg);
++		aw_say("apollo aw882xx: the amplifier %s: %#04x NOT READ\n", a->where, reg);
 +		return false;
 +	}
 +	return true;
@@ -1022,7 +1059,7 @@
 +	uint32_t wanted_slots = 0;
 +
 +	if (pin_block(PIN_SDA) == 0 || pin_block(PIN_SCL) == 0) {
-+		say("apollo aw882xx: the pins of the first bus cannot be mapped; the amplifiers are left alone\n");
++		aw_say("apollo aw882xx: the pins of the first bus cannot be mapped; the amplifiers are left alone\n");
 +		return false;
 +	}
 +	broken = false;
@@ -1043,15 +1080,15 @@
 +		amplifiers[2].device = 1;
 +		amplifiers[3].device = 2;
 +	}
-+	say("apollo aw882xx: the amplifiers are prepared as Android's driver prepares them; the I2C pins as found:\n");
++	aw_say("apollo aw882xx: the amplifiers are prepared as Android's driver prepares them; the I2C pins as found:\n");
 +	show_pins();
 +	if (dry) {
-+		say("apollo aw882xx: apollo_aw_dry=1: the amplifiers are left as the bootloader left them\n");
++		aw_say("apollo aw882xx: apollo_aw_dry=1: the amplifiers are left as the bootloader left them\n");
 +		return false;
 +	}
 +	if (acf == NULL || size == 0) {
 +		acf = embedded_acf(&size);
-+		say("apollo aw882xx: the configuration from the phone's own firmware/aw882xx_acf.bin, %llu bytes\n",
++		aw_say("apollo aw882xx: the configuration from the phone's own firmware/aw882xx_acf.bin, %llu bytes\n",
 +		    (unsigned long long)size);
 +	}
 +	if (!acf_profiles(acf, size)) {
@@ -1065,17 +1102,17 @@
 +
 +		reset_pulse(a);
 +		if (!get(a, AW_ID, &id)) {
-+			say("apollo aw882xx: nobody at I2C address %#x: not powered, or not there\n", a->address);
++			aw_say("apollo aw882xx: nobody at I2C address %#x: not powered, or not there\n", a->address);
 +			power_down_now("an amplifier does not answer");
 +			return false;
 +		}
-+		say("apollo aw882xx: the amplifier %s: chip ID %#06x, %s\n", a->where, id, amplifier_name(id));
++		aw_say("apollo aw882xx: the amplifier %s: chip ID %#06x, %s\n", a->where, id, amplifier_name(id));
 +		if (!known_id(id)) {
-+			say("apollo aw882xx: the amplifier %s: %#06x is no amplifier of this family: left alone\n", a->where, id);
++			aw_say("apollo aw882xx: the amplifier %s: %#06x is no amplifier of this family: left alone\n", a->where, id);
 +			return false;
 +		}
 +		if (id != AW_ID_AW88261) {
-+			say("apollo aw882xx: the amplifier %s: %#06x is not an AW88261: its registers are taken as that part's\n",
++			aw_say("apollo aw882xx: the amplifier %s: %#06x is not an AW88261: its registers are taken as that part's\n",
 +			    a->where, id);
 +		}
 +		if (!get(a, AW_EFRH4, &h4) || !get(a, AW_EFRH3, &h3) || !get(a, AW_EFRL4, &l4) || !get(a, AW_EFRL3, &l3)) {
@@ -1092,14 +1129,14 @@
 +		icalk = 1000 + ((icalk_bits & 0x200) ? (int)icalk_bits - 0x400 : (int)icalk_bits);
 +		vcalk = 1000 + ((vcalk_bits & 0x200) ? (int)vcalk_bits - 0x400 : (int)vcalk_bits);
 +		if (vcalk <= 0 || icalk <= 0) {
-+			say("apollo aw882xx: the amplifier %s: fuses %#x %#x %#x %#x make no sense\n", a->where, h4, h3, l4, l3);
++			aw_say("apollo aw882xx: the amplifier %s: fuses %#x %#x %#x %#x make no sense\n", a->where, h4, h3, l4, l3);
 +			return false;
 +		}
 +		vcalb = (uint16_t)(8192 * icalk / vcalk);
-+		say("apollo aw882xx: the amplifier %s: fuses %#06x %#06x %#06x %#06x: icalk %d, vcalk %d, so 0x50 is to be %#06x\n", a->where,
++		aw_say("apollo aw882xx: the amplifier %s: fuses %#06x %#06x %#06x %#06x: icalk %d, vcalk %d, so 0x50 is to be %#06x\n", a->where,
 +		    h4, h3, l4, l3, icalk, vcalk, vcalb);
 +
-+		say("apollo aw882xx: the amplifier %s: soft reset (0x00 <- 0x55aa), as the driver does it first\n", a->where);
++		aw_say("apollo aw882xx: the amplifier %s: soft reset (0x00 <- 0x55aa), as the driver does it first\n", a->where);
 +		a->prepared = true;
 +		if (!register_write(a->address, AW_ID, AW_SOFT_RESET)) {
 +			power_down_now("the soft reset was not acknowledged");
@@ -1137,7 +1174,7 @@
 +			return false;
 +		}
 +	}
-+	say("apollo aw882xx: ALL FOUR AMPLIFIERS ARE CONFIGURED as Android's Music profile has them: powered down, muted, at the lowest volume\n");
++	aw_say("apollo aw882xx: ALL FOUR AMPLIFIERS ARE CONFIGURED as Android's Music profile has them: powered down, muted, at the lowest volume\n");
 +	return true;
 +}
 +
@@ -1152,7 +1189,7 @@
 +		if (broken || !a->prepared) {
 +			return false;
 +		}
-+		say("apollo aw882xx: the amplifier %s: power-down off\n", a->where);
++		aw_say("apollo aw882xx: the amplifier %s: power-down off\n", a->where);
 +		a->started = true;
 +		if (!sysctrl(a, SYSCTRL_PWDN, false)) {
 +			return false;
@@ -1168,13 +1205,13 @@
 +			}
 +			wait_ms(2);
 +		}
-+		say("apollo aw882xx: the amplifier %s: status %#06x: its PLL %s\n", a->where, status, tries < STATUS_TRIES ?
++		aw_say("apollo aw882xx: the amplifier %s: status %#06x: its PLL %s\n", a->where, status, tries < STATUS_TRIES ?
 +		    "IS LOCKED to the bit clock" : "DOES NOT LOCK: no clock?");
 +		if (tries == STATUS_TRIES) {
 +			power_down_now("an amplifier's PLL does not lock");
 +			return false;
 +		}
-+		say("apollo aw882xx: the amplifier %s: amplifier power-down off\n", a->where);
++		aw_say("apollo aw882xx: the amplifier %s: amplifier power-down off\n", a->where);
 +		if (!sysctrl(a, SYSCTRL_AMPPD, false)) {
 +			return false;
 +		}
@@ -1188,7 +1225,7 @@
 +			}
 +			wait_ms(2);
 +		}
-+		say("apollo aw882xx: the amplifier %s: status %#06x\n", a->where, status);
++		aw_say("apollo aw882xx: the amplifier %s: status %#06x\n", a->where, status);
 +		if ((status & SYSST_FAULTS) != 0 || (status & SYSST_CHECK) != SYSST_CHECK) {
 +			power_down_now((status & SYSST_FAULTS) ? "an amplifier reports a fault" : "an amplifier's status is not as "
 +			    "the driver wants it");
@@ -1203,11 +1240,11 @@
 +			return false;
 +		}
 +		if (faulty(a, &status)) {
-+			say("apollo aw882xx: the amplifier %s: status %#06x\n", a->where, status);
++			aw_say("apollo aw882xx: the amplifier %s: status %#06x\n", a->where, status);
 +			power_down_now("an amplifier reports a fault");
 +			return false;
 +		}
-+		say("apollo aw882xx: THE AMPLIFIER %s RUNS, unmuted at the lowest volume (status %#06x)\n", a->where, status);
++		aw_say("apollo aw882xx: THE AMPLIFIER %s RUNS, unmuted at the lowest volume (status %#06x)\n", a->where, status);
 +	}
 +	return true;
 +}
@@ -1233,7 +1270,7 @@
 +		if (target > VOLUME_LOWEST) {
 +			target = VOLUME_LOWEST;
 +		}
-+		say("apollo aw882xx: the amplifier %s: the volume to -%u.%03u dB (Android's level less %u.%03u dB), 6 dB a step every %u ms\n",
++		aw_say("apollo aw882xx: the amplifier %s: the volume to -%u.%03u dB (Android's level less %u.%03u dB), 6 dB a step every %u ms\n",
 +		    a->where, target / 8, target % 8 * 125, (target - a->volume_at) / 8, (target - a->volume_at) % 8 * 125, step_ms);
 +	}
 +	/* both together, a step every step_ms, the status looked at after every step */
@@ -1257,7 +1294,7 @@
 +			}
 +			/* (a slow fade looks at the status after every step, a quick one once it is over) */
 +			if (step_ms >= 10 && faulty(a, &status)) {
-+				say("apollo aw882xx: the amplifier %s: status %#06x\n", a->where, status);
++				aw_say("apollo aw882xx: the amplifier %s: status %#06x\n", a->where, status);
 +				power_down_now("an amplifier reports a fault");
 +				return false;
 +			}
@@ -1287,7 +1324,7 @@
 +			continue;
 +		}
 +		if (faulty(a, &status)) {
-+			say("apollo aw882xx: the amplifier %s: status %#06x\n", a->where, status);
++			aw_say("apollo aw882xx: the amplifier %s: status %#06x\n", a->where, status);
 +			power_down_now("an amplifier reports a fault");
 +			return false;
 +		}
@@ -1353,7 +1390,7 @@
 +			(void)get(a, AW_PVDD, &pvdd);
 +			(void)get(a, AW_ISNDAT, &isn);
 +			(void)get(a, AW_VSNDAT, &vsn);
-+			say("apollo aw882xx: the amplifier %s: %d degrees, the battery %d mV (%#05x, %#05x; supply %#05x, sense %#06x %#06x): "
++			aw_say("apollo aw882xx: the amplifier %s: %d degrees, the battery %d mV (%#05x, %#05x; supply %#05x, sense %#06x %#06x): "
 +			    "%u.%03u dB less\n", a->where, t, v, temp, vbat, pvdd, isn, vsn, less / 8, less % 8 * 125);
 +		}
 +	}
@@ -1385,7 +1422,7 @@
 +		if (!a->started) {
 +			continue;
 +		}
-+		say("apollo aw882xx: the amplifier %s is stopped as Android's driver stops it\n", a->where);
++		aw_say("apollo aw882xx: the amplifier %s is stopped as Android's driver stops it\n", a->where);
 +		if (!sysctrl(a, SYSCTRL_ULS_HMUTE, true)) {
 +			stop_failed();
 +			return;
@@ -1408,7 +1445,7 @@
 +			return;
 +		}
 +		a->started = false;
-+		say("apollo aw882xx: THE AMPLIFIER %s IS POWERED DOWN\n", a->where);
++		aw_say("apollo aw882xx: THE AMPLIFIER %s IS POWERED DOWN\n", a->where);
 +	}
 +}
 +
