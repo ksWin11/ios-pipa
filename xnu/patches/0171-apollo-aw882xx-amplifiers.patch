@@ -175,7 +175,7 @@
 +}
 --- /dev/null
 +++ b/bsd/dev/sweet_aw882xx.c
-@@ -0,0 +1,1473 @@
+@@ -0,0 +1,1475 @@
 +/* apollo (xnu 0171): the four Awinic AW882xx speaker amplifiers of the Xiaomi Pad 6 (pipa).
 + *
 + * Android's device tree (/root/pipa.dts) has four aw882xx_smartpa at I2C 0x34..0x37: 0x34 and 0x35 on the
@@ -539,21 +539,6 @@
 +}
 +
 +/* A 16-bit register of an Awinic amplifier, most significant byte first. Returns false if nobody answers. */
-+/* The same pulse, given whether the boot args asked for it or not: a chip that does not answer gets one try. */
-+static bool
-+reset_force(const struct amplifier *a)
-+{
-+	bool was = reset_pins;
-+
-+	if (a->reset > 255 || GPIO_CFG(a->reset) == 0) {
-+		return false;
-+	}
-+	reset_pins = true;
-+	reset_pulse(a);
-+	reset_pins = was;
-+	return true;
-+}
-+
 +static bool
 +register_read(uint8_t address, uint8_t reg, uint16_t *value)
 +{
@@ -756,6 +741,23 @@
 +	wait_ms(2);
 +	aw_say("apollo aw882xx: the amplifier %s: reset gpio%u low 1 ms, then high\n", a->where, a->reset);
 +}
++
++/* The same pulse, given whether the boot args asked for it or not: a chip that does not answer gets one try. */
++static bool
++reset_force(const struct amplifier *a)
++{
++	bool was = reset_pins;
++
++	if (a->reset > 255 || GPIO_CFG(a->reset) == 0) {
++		return false;
++	}
++	reset_pins = true;
++	reset_pulse(a);
++	reset_pins = was;
++	return true;
++}
++
++
 +static bool broken;                     /* something went wrong: both have been powered down, nothing more is done */
 +
 +static uint32_t
