@@ -175,7 +175,7 @@
 +}
 --- /dev/null
 +++ b/bsd/dev/sweet_aw882xx.c
-@@ -0,0 +1,1491 @@
+@@ -0,0 +1,1512 @@
 +/* apollo (xnu 0171): the four Awinic AW882xx speaker amplifiers of the Xiaomi Pad 6 (pipa).
 + *
 + * Android's device tree (/root/pipa.dts) has four aw882xx_smartpa at I2C 0x34..0x37: 0x34 and 0x35 on the
@@ -720,6 +720,13 @@
 +
 +#define AMPS                    (sizeof(amplifiers) / sizeof(amplifiers[0]))
 +
++/*
++ * The two "speaker enable" lines of the board (spkr_1_sd_n on gpio26, spkr_2_sd_n on gpio127 in the device tree,
++ * both active high, both pulled down while asleep). The codec's DAI drives them in Android; nothing here does, so
++ * the amplifiers may well be without their supply until they are raised.
++ */
++static const unsigned speaker_enable[] = { 26, 127 };
++
 +static const uint8_t *embedded_acf(uint64_t *size);
 +bool apollo_aw882xx_healthy(void);          /* defined below; the header declares it too */
 +
@@ -741,7 +748,8 @@
 +	wr(GPIO_IO(a->reset), 2);
 +	wr(GPIO_CFG(a->reset), CFG_PULL_UP | CFG_OUTPUT);       /* driving high */
 +	wait_ms(2);
-+	aw_say("apollo aw882xx: the amplifier %s: reset gpio%u low 1 ms, then high\n", a->where, a->reset);
++	aw_say("apollo aw882xx: the amplifier %s: reset gpio%u low 1 ms, then high (reads %u)\n", a->where, a->reset,
++	    rd(GPIO_IO(a->reset)) & 1);
 +}
 +
 +/* The same pulse, given whether the boot args asked for it or not: a chip that does not answer gets one try. */
@@ -1103,6 +1111,19 @@
 +		aw_say("apollo aw882xx: the pins of the first bus cannot be mapped; the amplifiers are left alone\n");
 +		return false;
 +	}
++	for (unsigned i = 0; i < sizeof(speaker_enable) / sizeof(speaker_enable[0]); i++) {
++		unsigned pin = speaker_enable[i];
++
++		if (pin_block(pin) == 0) {
++			aw_say("apollo aw882xx: gpio%u (a speaker enable) cannot be mapped: left alone\n", pin);
++			continue;
++		}
++		wr(GPIO_IO(pin), 2);
++		wr(GPIO_CFG(pin), CFG_PULL_UP | CFG_OUTPUT);
++		wait_ms(2);
++		aw_say("apollo aw882xx: gpio%u (a speaker enable) driven high: reads %u\n", pin, level(pin));
++	}
++	wait_ms(5);
 +	broken = false;
 +	uint32_t reset_it = 0;
 +
