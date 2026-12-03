@@ -175,7 +175,7 @@
 +}
 --- /dev/null
 +++ b/bsd/dev/sweet_aw882xx.c
-@@ -0,0 +1,1425 @@
+@@ -0,0 +1,1419 @@
 +/* apollo (xnu 0171): the four Awinic AW882xx speaker amplifiers of the Xiaomi Pad 6 (pipa).
 + *
 + * Android's device tree (/root/pipa.dts) has four aw882xx_smartpa at I2C 0x34..0x37: 0x34 and 0x35 on the
@@ -210,43 +210,6 @@
 +extern void loader_log_putc(char c);
 +
 +static vm_offset_t pin_page[256];   /* the controller's page for each pin, mapped when it is first touched */
-+/*
-+ * The console is the only place say() goes, and it is gone by the time iOS has the screen. So the same
-+ * lines are kept in a buffer that userland can read: sysctl kern.awlog (our klog tool reports it).
-+ */
-+#include <sys/sysctl.h>
-+
-+static char aw_log[8192];
-+static size_t aw_log_used;
-+static bool aw_log_wrapped;
-+
-+static void
-+aw_say(const char *format, ...)
-+{
-+	va_list list;
-+	int n;
-+	size_t room;
-+
-+	va_start(list, format);
-+	n = vsnprintf(aw_log + aw_log_used, sizeof(aw_log) - aw_log_used, format, list);
-+	va_end(list);
-+	if (n > 0) {
-+		if ((size_t)n >= sizeof(aw_log) - aw_log_used) {
-+			aw_log_wrapped = true;
-+			aw_log_used = sizeof(aw_log) - 1;
-+			aw_log[aw_log_used] = '\0';
-+		} else {
-+			aw_log_used += (size_t)n;
-+		}
-+	}
-+	va_start(list, format);
-+	say(format, list);
-+	va_end(list);
-+}
-+
-+SYSCTL_STRING(_kern, OID_AUTO, awlog, CTLFLAG_RD, aw_log, sizeof(aw_log),
-+    "the last words of the Awinic AW882xx amplifier driver");
-+
 +static bool leaving;                    /* on a panic's way out: nothing sleeps, nothing is said but to the loader */
 +
 +/* Every line to the loader's log as well: what is written to the amplifiers should be known even if the kernel dies. */
@@ -270,6 +233,37 @@
 +	}
 +	return length;
 +}
++
++/*
++ * The console is the only place say() goes, and it is gone by the time iOS has the screen. So the same
++ * lines are kept in a buffer that userland can read: sysctl kern.awlog (our klog tool reports it).
++ */
++#include <sys/sysctl.h>
++
++static char aw_log[8192];
++static size_t aw_log_used;
++
++static void
++aw_say(const char *format, ...)
++{
++	va_list list;
++	char line[400];
++
++	va_start(list, format);
++	vsnprintf(line, sizeof(line), format, list);
++	va_end(list);
++	line[sizeof(line) - 1] = '\0';
++	if (strlcat(aw_log, line, sizeof(aw_log)) >= sizeof(aw_log)) {
++		aw_log[sizeof(aw_log) - 1] = '\0';
++	}
++	aw_log_used = strlen(aw_log);
++	say("%s", line);
++}
++
++SYSCTL_STRING(_kern, OID_AUTO, awlog, CTLFLAG_RD, aw_log, sizeof(aw_log),
++    "the last words of the Awinic AW882xx amplifier driver");
++
++
 +
 +static inline uint32_t
 +rd(vm_offset_t address)
